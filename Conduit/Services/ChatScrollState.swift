@@ -269,21 +269,37 @@ struct ChatMessageScrollTargetCache: Equatable {
         }
     }
 
-    /// Everything that follows is a queued prompt still waiting for a later
-    /// turn (issue 3769): the run is still the live tail for One step at a time.
-    private static func onlyWaitingQueuedPromptsFollow(_ rows: [ChatMessage]) -> Bool {
-        !rows.isEmpty && rows.allSatisfy { $0.isQueuedPrompt && !$0.queuedTurnStarted }
+    /// A queued prompt still waiting for its turn (issue 3769).
+    private static func isWaitingQueuedPrompt(_ message: ChatMessage) -> Bool {
+        message.isQueuedPrompt && !message.queuedTurnStarted
+    }
+
+    /// Where the suffix made only of waiting queued prompts starts (the count
+    /// when no waiting prompt is last): read once for a whole placement pass.
+    private static func queuedTailStart(_ targets: [ChatMessageScrollTarget], from start: Int) -> Int {
+        var tailStart = targets.count
+        while tailStart > start, isWaitingQueuedPrompt(targets[tailStart - 1].message) { tailStart -= 1 }
+        return tailStart
+    }
+
+    private static func queuedTailStart(_ rows: [ChatMessage], from start: Int) -> Int {
+        var tailStart = rows.count
+        while tailStart > start, isWaitingQueuedPrompt(rows[tailStart - 1]) { tailStart -= 1 }
+        return tailStart
     }
 
     /// Re-place the runs of steps from `index` on, starting at the run
     /// that reaches it: a change at the end can grow that run, settle its
-    /// steps, or end it.
+    /// steps, or end it. A change at or after a waiting queued prompt also
+    /// re-places the run before that prompt, since the prompt decides whether
+    /// it is still the run's live tail.
     private mutating func placeSteps(from index: Int) {
         guard !foldsNotes else { return placeWork(from: index) }
         var start = min(index, targets.count)
-        while start > 0, targets[start - 1].isStep {
+        while start > 0, targets[start - 1].isStep || Self.isWaitingQueuedPrompt(targets[start - 1].message) {
             start -= 1
         }
+        let tailStart = Self.queuedTailStart(targets, from: start)
         var i = start
         var runAbove: ChatStepGroup?
         while i < targets.count {
@@ -302,7 +318,7 @@ struct ChatMessageScrollTargetCache: Equatable {
             let group = ChatStepGroup(
                 members: targets[i..<end].map { ChatStepGroupMember($0.message) },
                 isTrailing: end == targets.count,
-                onlyQueuedPromptsFollow: Self.onlyWaitingQueuedPromptsFollow(targets[end...].map(\.message))
+                onlyQueuedPromptsFollow: end >= tailStart && end < targets.count
             )
             for k in i..<end {
                 let placement = ChatStepPlacement(group: group, index: k - i)
@@ -321,6 +337,7 @@ struct ChatMessageScrollTargetCache: Equatable {
     private mutating func placeWork(from index: Int) {
         let start = targets[..<min(index, targets.count)].lastIndex { $0.message.startsATurn } ?? 0
         let rows = targets[start...].map(\.message)
+        let tailStart = Self.queuedTailStart(rows, from: 0)
         let work = ChatStepGroup.workFlags(rows, running: running)
         var prompts: [String: Int] = [:]
         for target in targets[..<start] where target.message.startsATurn {
@@ -349,7 +366,7 @@ struct ChatMessageScrollTargetCache: Equatable {
                 members: rows[i..<end].map { ChatStepGroupMember($0) },
                 isTrailing: end == rows.count,
                 worked: turn,
-                onlyQueuedPromptsFollow: Self.onlyWaitingQueuedPromptsFollow(Array(rows[end...]))
+                onlyQueuedPromptsFollow: end >= tailStart && end < rows.count
             )
             for k in i..<end {
                 let placement = ChatStepPlacement(group: group, index: k - i)

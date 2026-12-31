@@ -787,6 +787,27 @@ extension ChatTypographyTests {
         XCTAssertFalse(ended.onlyQueuedPromptsFollow)
     }
 
+    /// A row landing after a waiting queued prompt ends the tail on the run before it at once,
+    /// not only on the next full rebuild.
+    @MainActor
+    func testARowAfterAWaitingQueuedPromptRevisitsTheRunBeforeIt() throws {
+        let user = ChatMessage(id: "u", role: .user, content: "Work", timestamp: "t")
+        let thought = ChatMessage(id: "r", role: .reasoning, content: "Think", timestamp: "t")
+        let call = ChatMessage(id: "t", role: .tool, content: "", timestamp: "t",
+                               tool: ToolActivity(id: "t", name: "terminal", input: "{}", output: "", status: .complete))
+        var queued = ChatMessage(id: "q", role: .user, content: "Then this", timestamp: "t")
+        queued.isQueuedPrompt = true
+        var cache = ChatMessageScrollTargetCache()
+        cache.update(for: [user, thought, call, queued], foldsNotes: false)
+        XCTAssertEqual(cache.targets[1].step?.group.onlyQueuedPromptsFollow, true)
+        let note = ChatMessage(id: "n", role: .assistant, content: "Checking…", timestamp: "t")
+        cache.update(for: [user, thought, call, queued, note], foldsNotes: false)
+        let group = try XCTUnwrap(cache.targets[1].step?.group)
+        XCTAssertFalse(group.onlyQueuedPromptsFollow)
+        XCTAssertFalse(group.isTrailing)
+        XCTAssertEqual(group.members.count, 2, "the thought and the tool stay one run")
+    }
+
     /// The kept chat pane follows the same scope: only the newest thought of
     /// the live run stays open, or the tool card that is its active step.
     func testKeptPaneFollowsWhileRunningScope() {
